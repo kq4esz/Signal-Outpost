@@ -1,4 +1,15 @@
-# RTL-SDR native USB libraries
+# Native USB receiver libraries
+
+The bundled DSD-neo input supports Airspy R2/Mini through libairspy and
+SoapySDR devices such as SDRplay RSP receivers. SDRplay requires an installed
+SoapySDRPlay3 module compatible with the bundled SoapySDR 0.8.1 runtime and the
+official SDRplay API/service. Configure its module directory in Hardware
+settings when it is not in SoapySDR's standard search path. Airspy HF+ is not
+supported by the native Airspy input. These DSD-neo receivers currently provide
+AM, NFM and digital reception; RTL-SDR remains the source for wide FM and HD
+Radio.
+
+The direct RTL-SDR path uses these native USB libraries:
 
 Linux x64 and macOS x64/arm64 packages use a private, pinned RTL-SDR 2.0.3 library for live
 analog, HD Radio and integrated DSD-neo reception. It includes RTL-SDR Blog V4

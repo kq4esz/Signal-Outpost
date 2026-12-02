@@ -1,9 +1,9 @@
 {
   "name": "sdr-extreme",
-  "version": "0.16.37",
+  "version": "0.16.38",
   "private": true,
   "type": "module",
-  "description": "Amateur radio and scanner desktop suite with RTL-SDR USB, HD Radio, digital decoders, KiwiSDR and MeshCore.",
+  "description": "Amateur radio and scanner desktop suite with RTL-SDR, Airspy, SDRplay, HD Radio, digital decoders, KiwiSDR and MeshCore.",
   "main": "desktop/main.cjs",
   "productName": "Signal Outpost",
   "author": "KQ4ESZ",

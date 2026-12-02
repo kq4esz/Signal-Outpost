@@ -32,7 +32,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=u
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const defaults = {
   channels: [],
-  settings: { rtlLibraryPath: '', deviceIndex: 0, deviceSerial: '', ppm: 0, tunerGain: 0, rtlAgc: false, directSampling: 0, tunerBandwidth: 0, biasTee: false, digitalEngine: 'integrated', dsdPath: '', kiwiUrl: '', kiwiFavorites: [], wsjtPort: 2237, sampleRate: 2400000, hdFmFallback: true }
+  settings: { receiverType: 'rtl', rtlLibraryPath: '', deviceIndex: 0, deviceSerial: '', ppm: 0, tunerGain: 0, rtlAgc: false, directSampling: 0, tunerBandwidth: 0, biasTee: false, airspySerial: '', airspyGainMode: 'sensitivity', airspyGainIndex: 10, airspyBiasTee: false, soapyDeviceArgs: 'driver=sdrplay', soapyGains: '', soapySettings: '', soapyPluginPath: '', digitalEngine: 'integrated', dsdPath: '', kiwiUrl: '', kiwiFavorites: [], wsjtPort: 2237, sampleRate: 2400000, hdFmFallback: true }
 };
 if (!fs.existsSync(CHANNELS_FILE)) fs.writeFileSync(CHANNELS_FILE, JSON.stringify(defaults.channels, null, 2));
 if (!fs.existsSync(SETTINGS_FILE)) fs.writeFileSync(SETTINGS_FILE, JSON.stringify(defaults.settings, null, 2));
@@ -55,7 +55,7 @@ let activeDigitalConfig = null;
 let digitalHistory = [];
 let lastDigitalBroadcast = 0;
 let digitalScan = null;
-let liveWfmActive = false;
+let liveDsdMode = null;
 let wsjtSocket = null;
 let wsjtPort = null;
 let wsjtReady = false, wsjtStarting = false, wsjtGeneration = 0;
@@ -126,7 +126,7 @@ function status() {
     dataProfile: createHash('sha256').update(process.platform === 'win32' ? DATA_DIR.toLowerCase() : DATA_DIR).digest('hex').slice(0, 16),
     hdActive: Boolean(hdSession?.active), hdStarting, hd: hdSession?.snapshot() || lastHdState, hdFmFallback: settings.hdFmFallback !== false,
     digitalActive: Boolean(digitalProcess || digitalSession?.active), digitalStarting,
-    digital: digitalSession?.snapshot() || (digitalProcess ? { engine: 'external', phase: 'listening', config: activeDigitalConfig } : lastDigitalState), digitalLiveWfm: liveWfmActive, mode: appMode, frequency: activeFrequency, gain: activeGain,
+    digital: digitalSession?.snapshot() || (digitalProcess ? { engine: 'external', phase: 'listening', config: activeDigitalConfig } : lastDigitalState), digitalLiveMode: liveDsdMode, digitalLiveWfm: liveDsdMode === 'WFM', receiverType: settings.receiverType || 'rtl', mode: appMode, frequency: activeFrequency, gain: activeGain,
     sampleRate, rtlInfo: hdSession?.active ? hdSession.usb?.info || null : rtlInfo, selectedChannelId, scannerActive: Boolean(scan?.active), scan, wsjtActive: wsjtReady,
     wsjtPort, recentDecodes: recentDecodes.slice(-50), host: os.hostname(),
     usb: receiver?.connected ? { bytes: receiver.bytes, streamingSince: receiver.startedAt, deviceIndex: rtlInfo?.index, serial: rtlInfo?.serial } : null
@@ -140,10 +140,11 @@ async function tune(freq) {
   const next = validFrequency(freq);
   if (hdStarting) throw new Error('Wait for HD Radio to finish starting.');
   if (trunkedScanner?.active) throw new Error('Stop the trunked site scan before tuning manually.');
-  if (liveWfmActive) {
+  if (liveDsdMode) {
     if (next === activeFrequency) return;
+    const mode = liveDsdMode;
     await stopDigital();
-    await startLiveWfm(next);
+    await startLiveRadio(next, mode);
     return;
   }
   if (hdSession?.active) { await startHd({ frequency: next, program: hdSession.program }); return; }
@@ -334,9 +335,16 @@ function processIq(buffer) {
 async function startReceiver(body = {}) {
   if (body.mode === 'HD') return startHd(body);
   if (hdStarting) throw new Error('Wait for HD Radio to finish starting.');
+  const receiverType = settings.receiverType || 'rtl';
+  if (receiverType !== 'rtl') {
+    if (settings.digitalEngine !== 'integrated') throw new Error('Airspy and SDRplay receive through the integrated DSD-neo engine. Select Integrated DSD-neo in Settings.');
+    if (body.mode === 'WFM') throw new Error('Wide FM is currently available with RTL-SDR receivers. Airspy and SDRplay support AM, NFM, and digital modes.');
+    if (!['AM', 'NFM'].includes(body.mode)) throw new Error('Airspy and SDRplay live radio currently support AM and NFM. Use the digital decoder for digital channels.');
+    return startLiveRadio(validFrequency(body.frequency ?? activeFrequency), body.mode);
+  }
   if (body.mode === 'WFM' && settings.digitalEngine !== 'external' && digitalRuntime().available
       && !body.scanMemories && !body.keepScan && !body.hybridScan) {
-    await startLiveWfm(body.frequency ?? activeFrequency);
+    await startLiveRadio(body.frequency ?? activeFrequency, 'WFM');
     return status();
   }
   if (digitalProcess || digitalSession?.active || digitalStarting) throw new Error('Stop the digital decoder before opening the USB receiver.');
@@ -884,7 +892,7 @@ async function stopDigital({ keepTrunkedScan = false } = {}) {
     scan.timer = null;
   }
   digitalGeneration++;
-  liveWfmActive = false;
+  liveDsdMode = null;
   const session = digitalSession;
   if (session) {
     await session.stop();
@@ -913,6 +921,7 @@ async function stopHd() {
   }
 }
 async function startHd(body = {}) {
+  if ((settings.receiverType || 'rtl') !== 'rtl') throw new Error('HD Radio currently requires an RTL-SDR receiver. Select RTL-SDR in Hardware settings.');
   if (hdStarting || digitalStarting) throw new Error('Wait for the current receiver to finish starting.');
   const memory = body.memoryId ? channels.find(channel => channel.id === body.memoryId && channel.mode === 'HD' && channel.kind !== 'trunked') : null;
   if (body.memoryId && !memory) throw new Error('Choose a saved HD Radio memory.');
@@ -963,18 +972,25 @@ async function startDigital(body) {
   const generation = ++digitalGeneration;
   try { return await launchDigital(body, generation); } finally { digitalStarting = false; broadcast({ type: 'status', status: status() }); }
 }
-function liveWfmPlan(frequency) {
-  const channel = { id: 'live-wfm', name: 'Live Radio WFM', frequency: validFrequency(frequency), mode: 'WFM', kind: 'conventional', enabled: true };
+function liveRadioPlan(frequency, mode) {
+  const channel = { id: `live-${String(mode).toLowerCase()}`, name: `Live Radio ${mode}`, frequency: validFrequency(frequency), mode, kind: 'conventional', enabled: true };
   return { engine: 'dsd', channels: [channel], rapid: false, dwellMs: 2500, channelIds: [channel.id] };
 }
-async function startLiveWfm(frequency) {
-  await startDigital({ scanMemories: true, scanPlan: liveWfmPlan(frequency), liveWfm: true });
+async function startLiveRadio(frequency, mode) {
+  if (!['AM', 'NFM', 'WFM'].includes(mode)) throw new Error('Choose AM, NFM, or WFM for Live Radio.');
+  if (mode === 'WFM' && (settings.receiverType || 'rtl') !== 'rtl') throw new Error('Wide FM is currently available with RTL-SDR receivers.');
+  await stopHd();
+  if (receiver) await stopReceiver();
+  await startDigital({ scanMemories: true, scanPlan: liveRadioPlan(frequency, mode), liveRadioMode: mode });
   return status();
 }
 async function launchDigital(body, generation) {
   const integrated = settings.digitalEngine !== 'external';
-  const liveWfm = body.liveWfm === true;
+  const liveRadioMode = ['AM', 'NFM', 'WFM'].includes(body.liveRadioMode) ? body.liveRadioMode : null;
+  const liveRadio = Boolean(liveRadioMode);
+  const receiverType = settings.receiverType || 'rtl';
   if (integrated && !digitalRuntime().available) throw new Error('The bundled digital decoder is unavailable. Restore the native/digital application files.');
+  if (receiverType !== 'rtl' && !integrated) throw new Error('Airspy and SDRplay require Integrated DSD-neo. Select it in Settings.');
   const binary = String(body.path || settings.dsdPath || '').trim();
   const trunked = body.channelId ? channels.find(c => c.id === body.channelId && c.kind === 'trunked') : null;
   if (body.channelId && !trunked) throw new Error('Select a saved trunked system first.');
@@ -985,26 +1001,46 @@ async function launchDigital(body, generation) {
   const plan = body.scanMemories ? body.scanPlan || scanPlan(channels, { channelIds: body.channelIds || channels.filter(channel => channel.kind !== 'trunked' && channel.enabled !== false && DIGITAL_MODES.has(channel.mode)).map(channel => channel.id), rapid: body.rapid === true }) : null;
   if (plan && !['digital', 'dsd'].includes(plan.engine)) throw new Error('Select digital conventional memories for the digital scanner.');
   if (plan?.engine === 'dsd' && !integrated) throw new Error('NFM, AM, WFM, and digital mixed scans require the bundled DSD-neo decoder. Select Integrated DSD-neo in Settings.');
+  if (receiverType !== 'rtl' && plan?.channels.some(channel => channel.mode === 'WFM')) throw new Error('WFM memory scanning currently requires an RTL-SDR receiver. Airspy and SDRplay support AM, NFM, and digital scanning.');
   if (!integrated && !body.path && !settings.dsdPath) throw new Error('Select the DSD-FME executable in Settings first.');
   const config = plan?.engine === 'dsd' ? resolveProtocol('P25') : plan?.profile || resolveProtocol(body.protocol, trunked || memory || {});
   const protocol = config.mode;
   const decoderLabel = plan?.engine === 'dsd' ? 'DSD-neo mixed-mode scan' : protocolLabel(config);
   const freq = validFrequency(plan ? plan.channels[0].frequency : trunked ? (body.controlFrequency || selectedSite.frequencies.find(f => f.use === 'd')?.frequency || selectedSite.frequencies[0]?.frequency || trunked.frequency) : memory?.frequency || body.frequency || activeFrequency);
-  if (liveWfm && (plan?.engine !== 'dsd' || plan.channels.length !== 1 || plan.channels[0].mode !== 'WFM')) throw new Error('Live Radio WFM needs a single WFM DSD-neo channel.');
-  if (liveWfm) { appMode = 'WFM'; activeFrequency = freq; selectedChannelId = null; digitalScan = null; liveWfmActive = false; }
+  if (liveRadio && (plan?.engine !== 'dsd' || plan.channels.length !== 1 || plan.channels[0].mode !== liveRadioMode)) throw new Error(`Live Radio ${liveRadioMode} needs a single matching DSD-neo channel.`);
+  if (liveRadio) { appMode = liveRadioMode; activeFrequency = freq; selectedChannelId = null; digitalScan = null; liveDsdMode = null; }
   const flags = plan?.engine === 'dsd' ? [] : plan?.profile.flags || decoderFlags(config, { trunked: Boolean(trunked) });
+  const scanBandwidth = plan?.channels.some(channel => channel.mode === 'WFM') ? 256 : 48;
+  let inputFormat = 'cu8';
+  let inputArgs;
+  let soapyConfig = false;
   let deviceIndex = Number(settings.deviceIndex) || 0;
-  if (integrated && settings.deviceSerial) {
+  if (integrated && receiverType === 'rtl' && settings.deviceSerial) {
     const found = await listUsbDevices(settings.rtlLibraryPath);
     const selected = found.devices.find(device => device.serial === settings.deviceSerial);
     if (!selected) throw new Error(`The selected RTL-SDR (${settings.deviceSerial}) is not attached.`);
     deviceIndex = selected.index;
   }
-  if (integrated && Number(settings.directSampling)) throw new Error('DSD-neo scanning requires quadrature sampling. Choose Quadrature in USB hardware settings.');
+  if (integrated && receiverType === 'rtl' && Number(settings.directSampling)) throw new Error('DSD-neo scanning requires quadrature sampling. Choose Quadrature in USB hardware settings.');
   const requestedGain = integrated ? Math.min(49, Math.round(Number(settings.tunerGain || 0) / 10)) : Number(settings.tunerGain || 0) / 10;
-  const scanBandwidth = plan?.channels.some(channel => channel.mode === 'WFM') ? 256 : 48;
-  const input = `rtl:${deviceIndex}:${freq}:${requestedGain}:${Number(settings.ppm) || 0}:${integrated ? scanBandwidth : protocol === 'NXDN' && config.nxdnMode !== 'NXDN96' ? 8 : 12}:0:2`;
-  const args = ['-i', input + (integrated ? `:bias=${settings.biasTee ? 'on' : 'off'}` : ''), ...flags];
+  if (integrated && receiverType === 'airspy') {
+    inputFormat = 'cf32';
+    const serial = String(settings.airspySerial || '').trim();
+    const device = serial ? `serial=${serial}:` : '';
+    const bandwidth = scanBandwidth === 256 ? 48 : scanBandwidth;
+    const gainOption = settings.airspyGainMode === 'linearity' ? '--airspy-linearity-gain' : '--airspy-sensitivity-gain';
+    inputArgs = ['-i', `airspy:${device}${freq}:${bandwidth}:0:2`, '--airspy-sample-rate', 'auto', '--airspy-gain-mode', settings.airspyGainMode === 'linearity' ? 'linearity' : 'sensitivity', gainOption, String(settings.airspyGainIndex), '--airspy-bias-tee', settings.airspyBiasTee ? '1' : '0'];
+  } else if (integrated && receiverType === 'sdrplay') {
+    inputFormat = 'cf32';
+    const deviceArgs = String(settings.soapyDeviceArgs || 'driver=sdrplay').trim();
+    const dspBandwidth = protocol === 'NXDN' && config.nxdnMode !== 'NXDN96' ? 8 : scanBandwidth;
+    inputArgs = ['-i', `soapy:${deviceArgs}:${freq}:${settings.soapyGains ? 0 : requestedGain}:${Number(settings.ppm) || 0}:${dspBandwidth}:0:2`];
+    soapyConfig = true;
+  } else {
+    const input = `rtl:${deviceIndex}:${freq}:${requestedGain}:${Number(settings.ppm) || 0}:${integrated ? scanBandwidth : protocol === 'NXDN' && config.nxdnMode !== 'NXDN96' ? 8 : 12}:0:2`;
+    inputArgs = ['-i', input + (integrated ? `:bias=${settings.biasTee ? 'on' : 'off'}` : '')];
+  }
+  const args = [...inputArgs, ...flags];
   if (integrated && plan) {
     const voiceWindowMs = Math.max(100, plan.dwellMs || 0);
     args.push('--scan-voice-only', '--scan-voice-qualify-ms', String(voiceWindowMs), '--scan-voice-hold-ms', String(voiceWindowMs));
@@ -1035,7 +1071,7 @@ async function launchDigital(body, generation) {
   await stopHd();
   if (receiver) await stopReceiver({ keepScan: body.hybridScan === true });
   if (generation !== digitalGeneration) throw new Error('Decoder start cancelled.');
-  if (!body.hybridScan) stopScan();
+  if (!body.hybridScan) { stopScan(); await stopHd(); if (receiver) await stopReceiver(); }
   if (integrated) {
     if (digitalSession) await digitalSession.stop();
     const mono = flags.some(flag => ['-f1', '-fi', '-fn', '-fd', '-fy', '-fz'].includes(flag));
@@ -1044,10 +1080,13 @@ async function launchDigital(body, generation) {
     const inputAudioChannels = firstAnalog ? 1 : decoderChannels;
     const inputAudioRateHz = firstAnalog ? 48000 : 8000;
     activeDigitalConfig = { mode: protocol, ...digitalOptions(config) };
-    if (liveWfm) liveWfmActive = true;
-    const session = new DigitalDecoder({ args, channels: inputAudioChannels, inputRateHz: inputAudioRateHz, dataDir: path.join(DATA_DIR, 'digital'), protocol: decoderLabel, config: activeDigitalConfig, frequency: freq });
+    const pluginPath = receiverType === 'sdrplay' ? String(settings.soapyPluginPath || '').trim() : '';
+    if (pluginPath && !fs.statSync(pluginPath, { throwIfNoEntry: false })?.isDirectory()) throw new Error('The SoapySDR plugin path must point to an existing folder.');
+    const session = new DigitalDecoder({ args, channels: inputAudioChannels, inputRateHz: inputAudioRateHz, dataDir: path.join(DATA_DIR, 'digital'), protocol: decoderLabel, config: activeDigitalConfig, frequency: freq,
+      iqCaptureFormat: inputFormat, soapyPluginPath: pluginPath, soapyConfig,
+      soapyGains: settings.soapyGains || '', soapySettings: settings.soapySettings || '' });
     digitalSession = session; digitalHistory = []; lastDigitalBroadcast = 0;
-    activeFrequency = freq; appMode = liveWfm ? 'WFM' : protocol; selectedChannelId = liveWfm ? null : trunked?.id || memory?.id || null;
+    activeFrequency = freq; appMode = liveRadio ? liveRadioMode : protocol; selectedChannelId = liveRadio ? null : trunked?.id || memory?.id || null;
     session.on('audio', ({ samples, level }) => {
       if (digitalSession !== session) return;
       const frame = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
@@ -1124,7 +1163,7 @@ async function launchDigital(body, generation) {
     });
     session.on('failure', error => {
       if (digitalSession !== session) return;
-      digitalScan = null; liveWfmActive = false;
+      digitalScan = null; liveDsdMode = null;
       if (trunkedScanner?.active) { void stopTrunkedScan({ error: error.message, stopDecoder: false }); return; }
       broadcast({ type: 'digital-error', message: error.message });
       broadcast({ type: 'status', status: status() });
@@ -1133,13 +1172,13 @@ async function launchDigital(body, generation) {
     try {
       await session.start();
       if (generation !== digitalGeneration) { await session.stop(); throw new Error('Decoder start cancelled.'); }
-      if (plan && !liveWfm) digitalScan = { active: true, engine: plan.engine, rapid: plan.rapid, dwellMs: plan.engine === 'dsd' ? plan.dwellMs : plan.rapid ? 0 : 1000, channelIds: plan.channelIds, channelCount: plan.channels.length, holding: false, paused: false, channel: plan.channels[0], hops: 0 };
-      if (liveWfm) { appMode = 'WFM'; activeFrequency = freq; liveWfmActive = true; digitalScan = null; }
+      if (plan && !liveRadio) digitalScan = { active: true, engine: plan.engine, rapid: plan.rapid, dwellMs: plan.engine === 'dsd' ? plan.dwellMs : plan.rapid ? 0 : 1000, channelIds: plan.channelIds, channelCount: plan.channels.length, holding: false, paused: false, channel: plan.channels[0], hops: 0 };
+      if (liveRadio) { appMode = liveRadioMode; activeFrequency = freq; liveDsdMode = liveRadioMode; digitalScan = null; }
       broadcast({ type: 'status', status: status() });
       return { active: true, engine: 'integrated', protocol, protocolLabel: decoderLabel, frequency: activeFrequency,
         channel: trunked?.name || null, site: selectedSite?.name || null, scanning: scanningCount || null, scan: digitalScan, digital: session.snapshot() };
     } catch (error) {
-      digitalScan = null; liveWfmActive = false; lastDigitalState = session.snapshot();
+      digitalScan = null; liveDsdMode = null; lastDigitalState = session.snapshot();
       if (digitalSession === session) digitalSession = null;
       throw new Error(`Integrated decoder: ${error.message}`);
     }
@@ -1224,7 +1263,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/rtl/devices' && req.method === 'GET') return sendJson(res, 200, await listUsbDevices(settings.rtlLibraryPath));
     if (url.pathname === '/api/rtl/start' && req.method === 'POST') return sendJson(res, 200, await startReceiver(await parseBody(req)));
     if (url.pathname === '/api/rtl/stop' && req.method === 'POST') {
-      if (liveWfmActive) await stopDigital();
+      if (liveDsdMode) await stopDigital();
       else { stopScan(); await stopReceiver(); }
       return sendJson(res, 200, status());
     }
@@ -1311,10 +1350,25 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/settings' && req.method === 'POST') {
       const b = await parseBody(req);
       const integer = (name, min, max) => { const n = Number(b[name] ?? settings[name]); if (!Number.isInteger(n) || n < min || n > max) throw new Error(`Invalid ${name} setting.`); return n; };
-      setSettings({ rtlLibraryPath: String(b.rtlLibraryPath ?? settings.rtlLibraryPath).trim(),
+      const receiverType = String(b.receiverType ?? settings.receiverType ?? 'rtl');
+      if (!['rtl', 'airspy', 'sdrplay'].includes(receiverType)) throw new Error('Choose RTL-SDR, Airspy, or SDRplay.');
+      const airspySerial = String(b.airspySerial ?? settings.airspySerial ?? '').trim();
+      if (airspySerial && !/^[a-f\d]{16}$/i.test(airspySerial)) throw new Error('Airspy serial must contain 16 hexadecimal digits, or be blank to use the first device.');
+      const soapyDeviceArgs = String(b.soapyDeviceArgs ?? settings.soapyDeviceArgs ?? 'driver=sdrplay').trim();
+      if (!soapyDeviceArgs || soapyDeviceArgs.length > 512 || !/^[a-z\d_.,=+\- ]+$/i.test(soapyDeviceArgs)) throw new Error('Use Soapy device arguments such as driver=sdrplay,serial=123456.');
+      const soapyGains = String(b.soapyGains ?? settings.soapyGains ?? '').trim();
+      if (soapyGains.length > 512 || (soapyGains && !/^[a-z\d_.:,=+\- ]+$/i.test(soapyGains))) throw new Error('Use Soapy gain stages such as IFGR:35.');
+      const soapySettings = String(b.soapySettings ?? settings.soapySettings ?? '').trim();
+      if (soapySettings.length > 1024 || (soapySettings && !/^[a-z\d_.:,=+\- ]+$/i.test(soapySettings))) throw new Error('Soapy settings must use driver key=value entries separated by commas.');
+      const soapyPluginPath = String(b.soapyPluginPath ?? settings.soapyPluginPath ?? '').trim();
+      if (soapyPluginPath && !fs.statSync(path.resolve(soapyPluginPath), { throwIfNoEntry: false })?.isDirectory()) throw new Error('The SoapySDR plugin path must point to an existing folder.');
+      setSettings({ receiverType, rtlLibraryPath: String(b.rtlLibraryPath ?? settings.rtlLibraryPath).trim(),
         deviceIndex: integer('deviceIndex', 0, 63), deviceSerial: String(b.deviceSerial ?? settings.deviceSerial).slice(0, 256),
         ppm: integer('ppm', -250, 250), tunerGain: integer('tunerGain', 0, 500), directSampling: integer('directSampling', 0, 2), tunerBandwidth: integer('tunerBandwidth', 0, 3200000),
         rtlAgc: Boolean(b.rtlAgc ?? settings.rtlAgc), biasTee: Boolean(b.biasTee ?? settings.biasTee),
+        airspySerial: airspySerial.toUpperCase(), airspyGainMode: (b.airspyGainMode ?? settings.airspyGainMode) === 'linearity' ? 'linearity' : 'sensitivity',
+        airspyGainIndex: integer('airspyGainIndex', 0, 21), airspyBiasTee: Boolean(b.airspyBiasTee ?? settings.airspyBiasTee),
+        soapyDeviceArgs, soapyGains, soapySettings, soapyPluginPath,
         digitalEngine: (b.digitalEngine ?? settings.digitalEngine) === 'external' ? 'external' : 'integrated',
         dsdPath: String(b.dsdPath ?? settings.dsdPath).trim(), sampleRate: integer('sampleRate', 1024000, 3200000), wsjtPort: integer('wsjtPort', 1024, 65535),
         audioOutputId: String(b.audioOutputId ?? settings.audioOutputId ?? '').slice(0, 512) });

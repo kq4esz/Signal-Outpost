@@ -2,17 +2,17 @@
 
 *Tune. Decode. Connect.*
 
-Signal Outpost is an Electron desktop receiver suite with native RTL-SDR USB access, a worldwide KiwiSDR receiver map, scanner memories, digital decoding integrations, and a MeshCore companion client. Windows and Linux x64 builds include the bundled HD Radio and DSD-neo decoders. macOS packages are built for Intel and Apple silicon with the same receiver and decoder features.
+Signal Outpost is an Electron desktop receiver suite with RTL-SDR, Airspy R2/Mini and SDRplay receiver support, a worldwide KiwiSDR receiver map, scanner memories, digital decoding integrations, and a MeshCore companion client. Windows and Linux x64 builds include the bundled HD Radio and DSD-neo decoders. macOS packages are built for Intel and Apple silicon with the same receiver and decoder features.
 
 ## Linux desktop packages
 
 Linux x64 releases produce an **AppImage**, a portable **tar.gz**, and an Arch **`.pkg.tar.zst`** package. AppImage is the easiest option across common desktop distributions; the tarball is available for systems without AppImage/FUSE support. The Arch package is built on Arch Linux for Arch and Arch-based distributions such as Manjaro and EndeavourOS. Builds are produced on Ubuntu 22.04 for the generic Linux packages to provide a broad glibc baseline. Linux distributions vary in graphics stacks, system libraries, Bluetooth services and USB rules, so no single package can guarantee support for every distribution or desktop version. ARM Linux is not included.
 
-Linux x64 release packages bundle the pinned RTL-SDR driver used for live analog, HD Radio, and integrated DSD-neo reception. It supports RTL-SDR Blog V1–V4 dongles; Settings can override it with a compatible native library. USB access still requires your distribution’s udev rules and permission for your user account. The Arch package also installs Arch’s `rtl-sdr` package for the system’s usual device setup. Electron needs the normal GTK, graphics and audio runtime libraries for your desktop. Bluetooth Low Energy uses Electron’s device chooser and the desktop’s Bluetooth stack; install and enable BlueZ where your distribution requires it. MeshCore USB serial uses devices such as `/dev/ttyACM0` or `/dev/ttyUSB0`; your user account needs permission to access the serial device (often through the `dialout` group on Debian-based systems). Log out and back in after changing group membership. Do not run the desktop app as root.
+Linux x64 release packages bundle the pinned RTL-SDR driver and the DSD-neo Airspy/SoapySDR runtime libraries. RTL-SDR Blog V1–V4 dongles use the direct live-radio and HD Radio path. Airspy R2/Mini and SDRplay RSP receivers use DSD-neo for AM, NFM, and digital reception. SDRplay also needs the matching SoapySDRPlay3 module and official SDRplay API/service installed on the computer. USB access still requires your distribution’s udev rules and permission for your user account. The Arch package also installs Arch’s `rtl-sdr` package for the system’s usual RTL device setup. Electron needs the normal GTK, graphics and audio runtime libraries for your desktop. Bluetooth Low Energy uses Electron’s device chooser and the desktop’s Bluetooth stack; install and enable BlueZ where your distribution requires it. MeshCore USB serial uses devices such as `/dev/ttyACM0` or `/dev/ttyUSB0`; your user account needs permission to access the serial device (often through the `dialout` group on Debian-based systems). Log out and back in after changing group membership. Do not run the desktop app as root.
 
 The RTL-SDR USB device also needs a distribution-provided udev rule that grants access to your user. Many `librtlsdr` or RTL-SDR packages install one; follow your distribution’s hardware setup guide if the dongle does not appear. Signal Outpost does not change USB rules or kernel drivers.
 
-The Linux build includes live analog reception, HD Radio, integrated DSD-neo digital voice, CW decoding, spectrum/waterfall, KiwiSDR, propagation tools, MeshCore USB serial, Wi-Fi/TCP, and Bluetooth LE where supported by the desktop stack. A compatible Linux DSD-FME executable can also be selected in **Settings → Digital Voice**. Linux builds use manual downloads from GitHub Releases; Windows automatic updates remain available only in the Windows installer.
+The Linux build includes live analog reception, HD Radio, integrated DSD-neo digital voice, CW decoding, spectrum/waterfall, KiwiSDR, propagation tools, MeshCore USB serial, Wi-Fi/TCP, and Bluetooth LE where supported by the desktop stack. Airspy and SDRplay support AM/NFM and digital reception; wide FM and HD Radio currently use RTL-SDR. A compatible Linux DSD-FME executable can also be selected in **Settings → Digital Voice**. Linux builds use manual downloads from GitHub Releases; Windows automatic updates remain available only in the Windows installer.
 
 For broadly compatible Linux packages, build on Ubuntu 22.04 x64, matching the release workflow. Building on a newer distribution can require a newer glibc and reduce compatibility with older systems. Install Node.js 22.12 or newer and pnpm 11.25.0, then run:
 
@@ -39,7 +39,7 @@ These initial Mac packages are not signed or notarized. The first time macOS blo
 
 USB access does not use Linux udev rules or a Windows WinUSB driver. Connect the RTL-SDR directly and close other SDR applications if they already have the device open. The app bundles its RTL-SDR driver; a custom compatible `.dylib` can be selected in Hardware settings. Bluetooth LE depends on macOS Bluetooth permission and the system Bluetooth stack.
 
-To build locally, use a Mac with Xcode command-line tools, Homebrew, Node.js 22.12 or newer, pnpm 11.25.0, and Homebrew's `autoconf automake cmake fftw libao libsndfile libtool libusb ninja pkg-config` packages. Run `pnpm install --frozen-lockfile`, then use `pnpm build:mac:x64` on Intel or `pnpm build:mac:arm64` on Apple silicon. The native decoder build is compiled on the matching architecture and writes a DMG and ZIP under `dist/`.
+To build locally, use a Mac with Xcode command-line tools, Homebrew, Node.js 22.12 or newer, pnpm 11.25.0, and Homebrew's `airspy autoconf automake cmake fftw libao libsndfile libtool libusb ninja pkg-config soapysdr` packages. Run `pnpm install --frozen-lockfile`, then use `pnpm build:mac:x64` on Intel or `pnpm build:mac:arm64` on Apple silicon. The native decoder build is compiled on the matching architecture and writes a DMG and ZIP under `dist/`.
 
 The tagged GitHub release workflow builds both Mac architectures alongside Windows and Linux, then publishes their DMG/ZIP files and `SHA256SUMS-mac.txt` together. No Apple signing credentials are configured, so first-launch approval remains required.
 
@@ -285,8 +285,9 @@ for all board models by a package build or catalog generation.
 ## Windows installation and automatic updates
 
 The Windows 10/11 x64 installer creates desktop and Start menu shortcuts and
-installs for the current user. A supported RTL-SDR still needs the WinUSB
-hardware driver described below. This release is unsigned because no code
+installs for the current user. RTL-SDR and Airspy receivers need their normal
+WinUSB hardware driver. SDRplay needs the official API/service and a compatible
+SoapySDRPlay3 module. This release is unsigned because no code
 signing certificate is configured; Windows SmartScreen can display an
 unknown-publisher warning. Download from this project's releases and compare
 `SHA256SUMS.txt` when checking a downloaded installer.
@@ -372,13 +373,17 @@ Source and bundled native components retain their respective licenses; see
 
 ## USB hardware and driver settings
 
-The bundled RTL-SDR Blog V1.4.0 x64 library supports Blog V4 receivers and compatible RTL2832U dongles. On this PC, native discovery identifies **RTLSDRBlog / Blog V4**, serial **00000001**, with the **R828D** tuner and an installed WinUSB driver. Live USB sample reception, retuning, manual gain and clean release were verified during this update.
+The receiver menu supports RTL-SDR, Airspy R2/Mini and SDRplay RSP hardware. RTL-SDR uses the bundled RTL-SDR Blog V1.4.0 x64 library, which supports Blog V4 receivers and compatible RTL2832U dongles. On this PC, native discovery identifies **RTLSDRBlog / Blog V4**, serial **00000001**, with the **R828D** tuner and an installed WinUSB driver. Live USB sample reception, retuning, manual gain and clean release were verified during this update.
 
 For other PCs, follow the [official RTL-SDR Windows setup guide](https://www.rtl-sdr.com/rtl-sdr-quick-start-guide/): install **WinUSB on Bulk-In Interface 0**, keeping the composite parent and Interface 1 unchanged. The app does not replace Windows drivers automatically. Close other receiver applications before opening a dongle.
 
 Hardware controls include USB device selection (remembered by serial), 1.024–3.2 MSPS sample rate, supported manual gain / automatic tuner gain, PPM frequency correction, tuner bandwidth, RTL digital AGC, direct sampling I/Q selection and bias tee control. Changes to sampling controls take effect after reconnecting. Higher sample rates may drop samples on some USB controllers. Bias tee is off by default and supplies antenna DC power when enabled.
 
 **Blog V4:** leave sampling input at Quadrature for HF. Its internal upconverter is handled by the Blog driver. **Blog V3:** HF may require Direct sampling Q branch. A custom matching x64 DLL can be selected under Driver library & diagnostics.
+
+**Airspy:** the integrated DSD-neo receiver uses the native libairspy driver for Airspy R2 and Mini. Enter an optional 16-digit serial to select a particular unit; blank selects the first receiver. The app uses Airspy’s own sensitivity/linearity gain index. Airspy HF+ is not supported by this native input. Airspy currently supports AM, NFM, and digital reception in Signal Outpost.
+
+**SDRplay:** install the [official SDRplay API](https://www.sdrplay.com/downloads/) and a SoapySDRPlay3 module built for the app’s SoapySDR 0.8.1 runtime. In Hardware settings, use `driver=sdrplay` or add a serial, and set the module folder if it is outside SoapySDR’s default search path. Optional named gain stages and driver settings can be entered there; values depend on the installed module. SDRplay currently supports AM, NFM, and digital reception. Wide FM and HD Radio use RTL-SDR.
 
 ## KiwiSDR network atlas
 

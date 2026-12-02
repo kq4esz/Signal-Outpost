@@ -74,24 +74,26 @@ function renderStatus() {
   state.ft8=Boolean(status.wsjtActive);$('#ft8-dot').classList.toggle('active',state.ft8);$('#ft8-state').textContent=state.ft8?'Listening for WSJT-X':'Bridge not started';$('#ft8-toggle').textContent=state.ft8?'Stop bridge':'Start bridge';$('#ft8-port').textContent=`UDP 127.0.0.1:${status.wsjtPort||state.settings.wsjtPort||2237}`;
   const receiverState = $('#receiver-state');
   const connected = Boolean(status.connected), digital = Boolean(status.digitalActive), hd = Boolean(status.hdActive);
-  const liveWfm = Boolean(status.digitalLiveWfm);
+  const liveMode = status.digitalLiveMode || (status.digitalLiveWfm ? 'WFM' : null);
+  const liveRadio = Boolean(liveMode);
   const integrated = digital && status.digital?.engine === 'integrated';
   const dsdScan = digital && status.scan?.engine === 'dsd';
   const analogDsdRow = dsdScan && ['AM','NFM','WFM'].includes(status.scan?.channel?.mode);
   if (!connected && !integrated && !hd) { $('#audio-state').textContent = digital ? 'External decoder audio' : 'Audio stopped'; $('#audio-meter').style.width = '0%'; }
   receiverState.classList.toggle('connected', connected || digital || hd);
-  $('#receiver-state-label').textContent = hd ? status.hd?.audioSource==='fm'?'FM fallback active':'HD Radio active' : liveWfm ? 'Live WFM · DSD-neo' : dsdScan ? 'DSD-neo scan active' : digital ? 'Digital decoder active' : connected ? 'Receiver connected' : 'Receiver offline';
-  $('#receiver-rate').textContent = hd ? 'HD Radio · USB' : liveWfm ? 'WFM broadcast audio · USB' : dsdScan ? 'DSD-neo mixed mode · USB' : digital ? `${integrated ? 'DSD-neo' : 'DSD-FME'} · USB` : connected ? `USB · ${(status.sampleRate || 2400000) / 1e6} MSPS` : 'Direct USB';
+  $('#receiver-state-label').textContent = hd ? status.hd?.audioSource==='fm'?'FM fallback active':'HD Radio active' : liveRadio ? `Live ${liveMode} · DSD-neo` : dsdScan ? 'DSD-neo scan active' : digital ? 'Digital decoder active' : connected ? 'Receiver connected' : 'Receiver offline';
+  $('#receiver-rate').textContent = hd ? 'HD Radio · USB' : liveRadio ? `${liveMode} audio · DSD-neo` : dsdScan ? 'DSD-neo mixed mode · USB' : digital ? `${integrated ? 'DSD-neo' : 'DSD-FME'} · USB` : connected ? `USB · ${(status.sampleRate || 2400000) / 1e6} MSPS` : 'Direct USB';
   $('#sidebar-device').classList.toggle('connected', connected || digital || hd);
-  $('#sidebar-device-state').textContent = hd ? 'HD Radio · USB' : liveWfm ? 'WFM · DSD-neo · USB' : dsdScan ? 'Mixed memory scan · USB' : digital ? 'Digital decoding · USB' : connected ? `${status.rtlInfo?.product || 'RTL-SDR'} · USB` : 'USB · Not connected';
+  const receiverName = status.receiverType === 'airspy' ? 'Airspy' : status.receiverType === 'sdrplay' ? 'SDRplay' : 'RTL-SDR';
+  $('#sidebar-device-state').textContent = hd ? 'HD Radio · USB' : liveRadio ? `${liveMode} · DSD-neo · ${receiverName}` : dsdScan ? `Memory scan · DSD-neo · ${receiverName}` : digital ? `Digital decoding · ${receiverName}` : connected ? `${status.rtlInfo?.product || 'RTL-SDR'} · USB` : 'USB · Not connected';
   $('#connect-button').classList.toggle('connected', connected || digital || hd);
-  $('#connect-button .listen-label').textContent = hd ? 'Stop HD Radio' : liveWfm ? 'Stop listening' : digital ? 'Stop decoder' : connected ? 'Stop listening' : $('#mode-select').value === 'HD' ? 'Listen in HD' : DIGITAL.has($('#mode-select').value) ? 'Start decoder' : 'Start listening';
+  $('#connect-button .listen-label').textContent = hd ? 'Stop HD Radio' : liveRadio ? 'Stop listening' : digital ? 'Stop decoder' : connected ? 'Stop listening' : $('#mode-select').value === 'HD' ? 'Listen in HD' : DIGITAL.has($('#mode-select').value) ? 'Start decoder' : 'Start listening';
   $('#connect-button .listen-symbol').textContent = connected || digital || hd ? '■' : '▶';
   renderSpectrumStatus();
-  $('#source-label').textContent = hd ? status.hd?.audioSource==='fm'?`FM main program · HD${(status.hd?.program || 0) + 1} recovery active · USB`:`HD Radio · HD${(status.hd?.program || 0) + 1} · USB` : liveWfm ? 'WFM broadcast audio · DSD-neo demodulation · USB' : dsdScan ? 'NFM · AM · WFM · digital memory scan · DSD-neo · USB' : digital ? `Digital voice · ${integrated ? 'DSD-neo' : 'DSD-FME'} · USB` : connected ? `USB · ${status.rtlInfo?.product || 'RTL-SDR'} · ${status.rtlInfo?.tunerName || ''}` : 'Local USB receiver · RTL-SDR';
+  $('#source-label').textContent = hd ? status.hd?.audioSource==='fm'?`FM main program · HD${(status.hd?.program || 0) + 1} recovery active · USB`:`HD Radio · HD${(status.hd?.program || 0) + 1} · USB` : liveRadio ? `${liveMode} audio · DSD-neo demodulation · ${receiverName}` : dsdScan ? 'AM · NFM · digital memory scan · DSD-neo' : digital ? `Digital voice · ${integrated ? 'DSD-neo' : 'DSD-FME'} · ${receiverName}` : connected ? `USB · ${status.rtlInfo?.product || 'RTL-SDR'} · ${status.rtlInfo?.tunerName || ''}` : `Local USB receiver · ${receiverName}`;
   $('.tune-source').classList.toggle('connected', connected || digital || hd);
   $('#gain-label').textContent = hd ? `HD ${status.hd?.gainMode==='auto'?'AUTO':'GAIN'} · ${Number((status.gain || 0) / 10).toFixed(1)} dB` : status.gain ? `GAIN ${Number(status.gain / 10).toFixed(1)} dB` : 'GAIN AUTO';
-  $('#sample-rate-label').textContent = hd ? '1.488375 MSPS · 48 kHz audio' : liveWfm ? '48 kHz mono · DSD-neo WFM' : digital ? integrated ? analogDsdRow ? '48 kHz mono · analog scan' : '48 kHz DSP · 8 kHz voice' : 'DIGITAL USB' : `${((status.sampleRate || state.settings.sampleRate || 2400000) / 1e6).toFixed(1)} MSPS`;
+  $('#sample-rate-label').textContent = hd ? '1.488375 MSPS · 48 kHz audio' : liveRadio ? '48 kHz mono · DSD-neo analog' : digital ? integrated ? analogDsdRow ? '48 kHz mono · analog scan' : '48 kHz DSP · 8 kHz voice' : 'DIGITAL USB' : `${((status.sampleRate || state.settings.sampleRate || 2400000) / 1e6).toFixed(1)} MSPS`;
   const span = (status.sampleRate || 2400000) / 1e6;
   const center = Number(status.frequency || 100000000) / 1e6;
   if(!state.spectrum){$('#freq-left').textContent = (center - span / 2).toFixed(3);$('#freq-mid').textContent = `${center.toFixed(3)} MHz`;$('#freq-right').textContent = (center + span / 2).toFixed(3);}
@@ -127,7 +129,7 @@ function renderDigital() {
   const external = active ? !integrated : state.settings.digitalEngine === 'external';
   if(!active&&state.selectedTrunkId){const channel=state.channels.find(item=>item.id===state.selectedTrunkId);const site=channel?.sites?.find(item=>String(item.id)===$('#digital-site').value)||channel?.sites?.[0];const frequency=site?.frequencies?.find(item=>item.use==='d')?.frequency||site?.frequencies?.[0]?.frequency||channel?.frequency;if(frequency)$('#digital-frequency-input').value=formatMHz(frequency);}
   $('#digital-engine-badge').textContent = external ? 'EXTERNAL ENGINE' : 'INTEGRATED · PREVIEW';
-  $('#digital-toggle').textContent = trunkScan ? 'Control scan active' : state.digitalBusy ? 'Please wait…' : active ? state.status?.digitalLiveWfm ? 'Stop Live WFM' : 'Stop decoder' : 'Start decoder';
+  $('#digital-toggle').textContent = trunkScan ? 'Control scan active' : state.digitalBusy ? 'Please wait…' : active ? state.status?.digitalLiveMode ? `Stop Live ${state.status.digitalLiveMode}` : 'Stop decoder' : 'Start decoder';
   $('#digital-toggle').disabled = trunkScan || state.digitalBusy || !active && !external && runtime?.available === false;
   $('#digital-add-memory').disabled=Boolean(state.digitalBusy||state.status?.digitalStarting);
   $('#save-current-memory').disabled=Boolean(state.digitalBusy||state.status?.digitalStarting);
@@ -447,14 +449,16 @@ async function startListening() {
     $('#connect-button').disabled = true;
     if (!await saveSettings({silent:true})) return;
     const result=await api('/api/rtl/start',{frequency:freq,mode,gain:state.settings.tunerGain||0,sampleRate:Number(state.settings.sampleRate||2400000)});
-    state.status=result; renderStatus(); await connectSocket(); await setupAudio(); toast('RTL-SDR receiver connected.','success');
+    state.status=result; renderStatus(); await connectSocket(); await setupAudio();
+    const receiverName=({airspy:'Airspy',sdrplay:'SDRplay',rtl:'RTL-SDR'}[state.settings.receiverType]||'SDR');
+    toast(`${receiverName} receiver connected.`,'success');
   }catch(error){toast(error.message,'error');}
   finally { $('#connect-button').disabled = false; }
 }
 async function stopDigital() {
   if(!isDigitalActive()&&!state.status?.digitalStarting)return;
-  const liveWfm=Boolean(state.status?.digitalLiveWfm);
-  try { state.status=await api('/api/digital/stop',{});await stopAudio();renderStatus();const capture=state.status?.digital?.iqRecording;toast(capture?.fileName?`${liveWfm?'Live Radio stopped.':'Digital decoder stopped.'} IQ saved: ${capture.fileName}`:liveWfm?'Live Radio stopped.':'Digital decoder stopped.'); }
+  const liveRadio=Boolean(state.status?.digitalLiveMode||state.status?.digitalLiveWfm);
+  try { state.status=await api('/api/digital/stop',{});await stopAudio();renderStatus();const capture=state.status?.digital?.iqRecording;toast(capture?.fileName?`${liveRadio?'Live Radio stopped.':'Digital decoder stopped.'} IQ saved: ${capture.fileName}`:liveRadio?'Live Radio stopped.':'Digital decoder stopped.'); }
   catch(error){toast(error.message,'error');}
 }
 async function toggleDigital(protocol) {
@@ -945,22 +949,45 @@ async function startFt8() {
 async function stopFt8() { try{await fetch('/api/wsjt/stop',{method:'POST'});state.ft8=false;$('#ft8-dot').classList.remove('active');$('#ft8-state').textContent='Bridge not started';$('#ft8-toggle').textContent='Start bridge';}catch{} }
 async function saveSettings({silent=false} = {}) {
   const select=$('#usb-device'),device=state.usbDevices.find(item=>item.index===Number(select.value));
-  const settings={rtlLibraryPath:$('#rtl-library-path').value.trim(),deviceIndex:device?.index??state.settings.deviceIndex??0,deviceSerial:device?.serial??state.settings.deviceSerial??'',
+    const settings={receiverType:$('#receiver-type').value,rtlLibraryPath:$('#rtl-library-path').value.trim(),deviceIndex:device?.index??state.settings.deviceIndex??0,deviceSerial:device?.serial??state.settings.deviceSerial??'',
     ppm:Number($('#usb-ppm').value),directSampling:Number($('#usb-sampling').value),tunerBandwidth:Number($('#usb-bandwidth').value),rtlAgc:$('#usb-agc').checked,biasTee:$('#usb-bias').checked,
     tunerGain:$('#usb-tuner-auto').checked?0:Math.round(Number($('#usb-gain').value)*10),
+      airspySerial:$('#airspy-serial').value.trim(),airspyGainMode:$('#airspy-gain-mode').value,airspyGainIndex:Number($('#airspy-gain-index').value),airspyBiasTee:$('#airspy-bias').checked,
+      soapyDeviceArgs:$('#soapy-device-args').value.trim(),soapyGains:$('#soapy-gains').value.trim(),soapySettings:$('#soapy-settings').value.trim(),soapyPluginPath:$('#soapy-plugin-path').value.trim(),
     digitalEngine:$('#digital-engine').value,dsdPath:$('#dsd-path').value.trim(),sampleRate:Number($('#sample-rate').value),wsjtPort:Number(state.settings.wsjtPort||2237),audioOutputId:$('#audio-output').value};
   try{
     state.settings=await api('/api/settings',settings);
-    if(isConnected()||isDigitalActive()){const result=await api('/api/gain',{gain:settings.tunerGain});state.status=result;renderStatus();}
+    if((isConnected()||isDigitalActive())&&settings.receiverType==='rtl'){const result=await api('/api/gain',{gain:settings.tunerGain});state.status=result;renderStatus();}
     $('#external-decoder-fields').classList.toggle('hidden',settings.digitalEngine!=='external');renderDigital();
-    if(!silent)toast('USB hardware settings saved. Reconnect to apply sampling changes.','success');
+    if(!silent)toast('Receiver settings saved. Stop and reconnect to apply hardware changes.','success');
     $('#sample-rate-label').textContent=`${(settings.sampleRate/1e6).toFixed(1)} MSPS`;return true;
   } catch(error){toast(error.message,'error');return false;}
 }
 
+function updateReceiverControls() {
+  const type=$('#receiver-type').value||state.settings.receiverType||'rtl';
+  $('#rtl-device-selection').classList.toggle('hidden',type!=='rtl');
+  $('#rtl-specific-controls').classList.toggle('hidden',type!=='rtl');
+  $('#airspy-controls').classList.toggle('hidden',type!=='airspy');
+  $('#sdrplay-controls').classList.toggle('hidden',type!=='sdrplay');
+  $('#rtl-hardware-help').textContent=type==='rtl'?'RTL-SDR uses the direct USB receive path for Live Radio, HD Radio, and decoding.':type==='airspy'?'Airspy R2/Mini use the integrated DSD-neo input for AM, NFM, and digital channels.':'SDRplay RSP receivers use the integrated DSD-neo SoapySDR input for AM, NFM, and digital channels.';
+  if(type==='airspy')$('#airspy-discovery-status').textContent='The decoder checks the selected serial when you start receiving.';
+}
 async function refreshUsbDevices() {
   const refresh=$('#usb-refresh');if(refresh.disabled)return;refresh.disabled=true;
   const message=$('#usb-discovery-status');message.className='usb-discovery-status';message.textContent='Discovering attached USB receivers…';
+  const receiverType=$('#receiver-type').value||state.settings.receiverType||'rtl';
+  updateReceiverControls();
+  if(receiverType!=='rtl'){
+    state.usbDevices=[];
+    $('#usb-device').replaceChildren(new Option('RTL-SDR not selected',''));
+    $('#usb-device-details').textContent='';
+    message.classList.remove('error','ready');
+    message.textContent=receiverType==='airspy'?'Airspy R2/Mini opens through DSD-neo. Leave serial blank to use the first attached receiver.':'SDRplay opens through SoapySDR. Confirm its module is installed, then set a serial in the device arguments if more than one is attached.';
+    $('#usb-library-info').textContent=receiverType==='airspy'?'DSD-neo includes the native Airspy driver.':'SoapySDR core is bundled; the SDRplay API and matching SoapySDRPlay3 module must be installed separately.';
+    refresh.disabled=false;
+    return;
+  }
   try {
     const data=await api('/api/rtl/devices');state.usbDevices=data.devices||[];
     const select=$('#usb-device');select.replaceChildren();
@@ -976,6 +1003,7 @@ async function refreshUsbDevices() {
   finally{refresh.disabled=false;}
 }
 function renderUsbDevice() {
+  if(($('#receiver-type')?.value||state.settings.receiverType||'rtl')!=='rtl')return;
   const device=state.usbDevices.find(item=>item.index===Number($('#usb-device').value));
   $('#usb-device-details').textContent=device?`${device.manufacturer||'RTL-SDR'} · ${device.product||device.name} · USB serial ${device.serial||'not reported'}`:'';
 }
@@ -1011,7 +1039,11 @@ async function refreshState() {
   if(data.status.digitalActive&&data.status.selectedChannelId){const current=state.channels.find(channel=>channel.id===data.status.selectedChannelId);state.selectedTrunkId=current?.kind==='trunked'?current.id:'';state.decoderMemoryId=current?.kind!=='trunked'?current?.id||'':'';}
   if(!state.scanSelectionLoaded){state.scanSelection=new Set(state.settings.scanChannelIds||[]);state.scanSelectionLoaded=true;}
   state.scanSelection=new Set([...state.scanSelection].filter(id=>state.channels.some(channel=>channel.id===id&&(channel.kind==='trunked'||(channel.mode!=='HD'&&channel.enabled!==false)))));
+  $('#receiver-type').value=state.settings.receiverType||'rtl';
   $('#rtl-library-path').value=state.settings.rtlLibraryPath||'';$('#dsd-path').value=state.settings.dsdPath||'';$('#sample-rate').value=String(state.settings.sampleRate||2400000);
+  $('#airspy-serial').value=state.settings.airspySerial||'';$('#airspy-gain-mode').value=state.settings.airspyGainMode||'sensitivity';$('#airspy-gain-index').value=String(state.settings.airspyGainIndex??10);$('#airspy-bias').checked=Boolean(state.settings.airspyBiasTee);
+  $('#soapy-device-args').value=state.settings.soapyDeviceArgs||'driver=sdrplay';$('#soapy-gains').value=state.settings.soapyGains||'';$('#soapy-settings').value=state.settings.soapySettings||'';$('#soapy-plugin-path').value=state.settings.soapyPluginPath||'';
+  updateReceiverControls();
   const linux=state.platform==='linux',mac=state.platform==='darwin';
   $('#rtl-hardware-help').textContent=linux?'Uses the app’s pinned Blog V4-compatible driver for RTL-SDR V1–V4. Configure USB access permissions for your user account.':mac?'Uses the app’s bundled V1–V4-compatible RTL-SDR driver. Connect the dongle directly and close any other SDR app that may own it.':'Connect directly to your dongle through the native RTL-SDR library. Choose a device below and start listening.';
   $('#rtl-library-label').textContent='CUSTOM RTL-SDR LIBRARY (OPTIONAL)';
@@ -1023,6 +1055,7 @@ async function refreshState() {
   $('#usb-ppm').value=state.settings.ppm||0;$('#usb-sampling').value=String(state.settings.directSampling||0);$('#usb-bandwidth').value=String(state.settings.tunerBandwidth||0);
   $('#usb-agc').checked=Boolean(state.settings.rtlAgc);$('#usb-bias').checked=Boolean(state.settings.biasTee);$('#usb-tuner-auto').checked=!state.settings.tunerGain;
   $('#usb-gain').value=state.settings.tunerGain?state.settings.tunerGain/10:19.7;$('#usb-gain').disabled=$('#usb-tuner-auto').checked;
+  updateReceiverControls();
   renderStatus();renderChannels();renderDigitalEvents();
   if(data.status.wsjtActive){state.ft8=true;$('#ft8-dot').classList.add('active');$('#ft8-state').textContent='Listening for WSJT-X';$('#ft8-toggle').textContent='Stop bridge';}
 }
@@ -1063,6 +1096,8 @@ function bindEvents() {
   $('#quick-add').addEventListener('click',()=>openChannelDialog());$('#add-channel-bottom').addEventListener('click',()=>openChannelDialog());$('#add-channel-button').addEventListener('click',()=>openChannelDialog());$('#empty-add').addEventListener('click',()=>openChannelDialog());$('#channel-form').addEventListener('submit',saveChannel);$('#channel-talkgroup-search').addEventListener('input',filterTalkgroupChoices);
   $('#import-rr-button').addEventListener('click',openRadioReferenceDialog);$('#rr-form').addEventListener('submit',importRR);$('#channel-search').addEventListener('input',renderChannelRows);$('#channel-filter').addEventListener('change',renderChannelRows);$('#export-channels').addEventListener('click',exportChannels);$('#import-file').addEventListener('change',event=>{const file=event.target.files?.[0];if(file)importChannelsFile(file);event.target.value='';});
   $('#usb-refresh').addEventListener('click',refreshUsbDevices);$('#usb-device').addEventListener('change',renderUsbDevice);
+  $('#receiver-type').addEventListener('change',()=>{updateReceiverControls();refreshUsbDevices();});
+  $('#save-airspy-settings').addEventListener('click',saveSettings);$('#save-sdrplay-settings').addEventListener('click',saveSettings);
   $('#usb-tuner-auto').addEventListener('change',()=>{$('#usb-gain').disabled=$('#usb-tuner-auto').checked;});
   $('#browse-rtl-library').classList.toggle('hidden',!window.sdrDesktop);
   $('#browse-rtl-library').addEventListener('click',async()=>{const file=await window.sdrDesktop?.selectRtlLibrary();if(file){$('#rtl-library-path').value=file;if(await saveSettings({silent:true}))refreshUsbDevices();}});
